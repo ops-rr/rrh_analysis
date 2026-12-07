@@ -45,7 +45,7 @@ tr.evt td{background:rgba(250,176,5,.10)}
 .tl .wait{color:var(--muted)}.tag{font-size:12px;border:1px solid var(--line);border-radius:4px;padding:0 5px;margin-left:6px;color:var(--muted)}
 tr.open td{background:rgba(79,142,247,.10)}
 .mkrow div{position:absolute;top:0;width:3px;height:12px;margin-left:-1px;border-radius:2px;background:#fab005}
-.mkrow div.judge{background:#e03131}
+.mkrow div.judge,.mkrow div.qa_score{background:#e03131}
 .st-judge{color:#e03131;font-weight:700}.st-pending{color:#f08c00;font-weight:700}.st-peek{color:var(--muted)}
 .badge{display:inline-block;border-radius:4px;padding:0 6px;color:#fff;font-size:12px}
 .tablewrap{max-height:560px;overflow:auto}
@@ -577,17 +577,20 @@ function setEvts(list) { EVTS = normEvts(list); if (ALL.length) render(); }
 const evtOk = (x) => x.code == null || (x.code >= 200 && x.code < 300);
 const verNum = (v) => { const m = String(v || "").match(/(\d+)\.(\d+)\.(\d+)/); return m ? +m[1] * 1e4 + +m[2] * 100 + +m[3] : 0; };
 const TRACK_VER = verNum("26.11.11");   // 這個版本起才有 Pending／Judge 紀錄
-const OP_NAME = { pending: "Pending", judge: "Judge" };
+// 26.12.07：qa_score＝QA 專員送出成績，跟 Judge 一樣代表「這個人這件案件結束」（草稿不算），處理時間算到這裡為止
+const OP_NAME = { pending: "Pending", judge: "Judge", qa_score: "QA 完成" };
+const isDraft = (x) => x.op === "qa_score" && x.a && x.a.body && x.a.body.is_draft === true;
 const reasonName = (c) => (c == null ? "" : PENDING_REASON[c] ? `${PENDING_REASON[c]}（${c}）` : `代碼 ${c}`);
 
-/** 某位專員每件案件的 Pending／Judge（成功送出的）：rid → { pend: [{t, reason}], judge: 第一次 Judge 的時間 } */
+/** 某位專員每件案件的 Pending／Judge（成功送出的）：rid → { pend: [{t, reason}], judge: 第一次結束的時間, judgeOp }
+ *  26.12.07：QA 送出成績（qa_score，草稿不算）也算結束，放在 judge；judgeOp 記是 judge 還是 qa_score，顯示用 */
 function caseOps(em) {
   const m = new Map();
   for (const x of EVTS) {
-    if (x.em !== em || x.ev !== "api" || !x.rid || !evtOk(x) || !OP_NAME[x.op]) continue;
-    const c = m.get(x.rid) || (m.set(x.rid, { pend: [], judge: null }), m.get(x.rid));
+    if (x.em !== em || x.ev !== "api" || !x.rid || !evtOk(x) || !OP_NAME[x.op] || isDraft(x)) continue;
+    const c = m.get(x.rid) || (m.set(x.rid, { pend: [], judge: null, judgeOp: null }), m.get(x.rid));
     if (x.op === "pending") c.pend.push({ t: x.t, reason: x.a ? x.a.pending_reason : null });
-    else if (c.judge == null) c.judge = x.t;
+    else if (c.judge == null) { c.judge = x.t; c.judgeOp = x.op; }
   }
   return m;
 }
@@ -1005,7 +1008,7 @@ function renderStats(rows) {
   const cs = caseSummary(rows), tracked = cs.some((c) => c.tracked);
   const n = (k) => cs.filter((c) => c.status === k).length;
   $("stats").innerHTML = [
-    ["處理過的案件數", rids], ...(tracked ? [["Judge", n("judge")], ["Pending", n("pending")], ["只看過", n("peek")]] : []),
+    ["處理過的案件數", rids], ...(tracked ? [[cs.some((c) => c.judgeOp === "qa_score") ? "Judge／QA 完成" : "Judge", n("judge")], ["Pending", n("pending")], ["只看過", n("peek")]] : []),
     ["最多同時開啟案件頁", maxTabs], ["裝置數", devCount],
   ].map(([k, v]) => `<div class="stat"><span class="muted">${k}</span><b>${v}</b></div>`).join("");
 }
@@ -1041,7 +1044,7 @@ function renderStrips(rows) {
   const used = new Map();
   for (const x of rows) { const k = x.off ? "未上班" : x.st === "work" ? ruleOf(x).name : STATE[x.st]; if (!used.has(k)) used.set(k, colorOf(x)); }
   $("legend").innerHTML = [...used].map(([k, c]) => `<span><i style="background:${c}"></i>${esc(k)}</span>`).join("") +
-    (EVTS.some((e) => e.em === curAgent && OP_NAME[e.op]) ? `<span><i style="background:#fab005"></i>Pending</span><span><i style="background:#e03131"></i>Judge</span>` : "");
+    (EVTS.some((e) => e.em === curAgent && OP_NAME[e.op]) ? `<span><i style="background:#fab005"></i>Pending</span><span><i style="background:#e03131"></i>${EVTS.some((e) => e.em === curAgent && e.op === "qa_score") ? "Judge／QA 完成" : "Judge"}</span>` : "");
 }
 
 function renderDetail(rows) {
@@ -1058,7 +1061,7 @@ function renderDetail(rows) {
     if (hit.length) { hit.forEach((e) => used.add(e)); onSeg.set(x, hit); }
   }
   const loose = evs.filter((e) => !used.has(e));
-  const opColor = (e) => (e.op === "judge" ? "#e03131" : "#f08c00");
+  const opColor = (e) => (e.op === "pending" ? "#f08c00" : "#e03131");   // Judge、QA 完成＝紅；Pending＝橘
   const failTxt = (e) => (e.code != null && !evtOk(e) ? ` <span class="warn">HTTP ${e.code}（失敗）</span>` : "");
   const opTag = (e) => `<span class="badge" style="background:${opColor(e)};margin-left:4px">${esc(evtLabel(e, true))}</span>`;
   const btnTxt = (list) => list.map((e) => (e.btn ? `按鈕「${esc(e.btn)}」` : "") + failTxt(e)).filter(Boolean).join("、");
@@ -1128,7 +1131,7 @@ function caseSummary(rows) {
     const o = ops.get(c.rid);
     if (o) {
       c.tracked = true;
-      c.pendN = o.pend.length; c.pendAt = o.pend.length ? o.pend[0].t : null; c.judgeAt = o.judge;
+      c.pendN = o.pend.length; c.pendAt = o.pend.length ? o.pend[0].t : null; c.judgeAt = o.judge; c.judgeOp = o.judgeOp;
       c.reasons = [...new Set(o.pend.map((p) => p.reason).filter((r) => r != null))];
     }
     c.status = c.judgeAt != null ? "judge" : c.pendN ? "pending" : c.tracked ? "peek" : "";
@@ -1137,7 +1140,11 @@ function caseSummary(rows) {
 }
 
 const STATUS_NAME = { judge: "Judge", pending: "Pending", peek: "只看過" };
-function statusCell(c) { return c.status ? `<span class="st-${c.status}">${STATUS_NAME[c.status]}</span>` : `<span class="muted" title="舊版插件，沒有操作紀錄">—</span>`; }
+function statusCell(c) {
+  if (!c.status) return `<span class="muted" title="舊版插件，沒有操作紀錄">—</span>`;
+  const name = c.status === "judge" && c.judgeOp === "qa_score" ? "QA 完成" : STATUS_NAME[c.status];   // 26.12.07：QA 專員的案件
+  return `<span class="st-${c.status}">${name}</span>`;
+}
 
 function renderCases(rows) {
   const list = caseSummary(rows);
@@ -2028,7 +2035,7 @@ function renderPeriod(stats, lbl, rng) {
     ["days", "天數", (v) => v, null], ["on", "上班（中位數）", hm, null], ["T", "在線", dd, null], ["work", "工作中", dd, null],
     ...l2List().filter((g) => stats.some((a) => a["w:" + g])).map((g) => ["w:" + g, g, dd, l2Read(g) ? null : "high"]),
     ["out", "Chrome 外", dd, "high"], ["idle", "閒置", dd, "high"],
-    ["rids", "案件數", n1, "low"], ["per", "每件平均工作時間", dd, "high"], ["j", "Judge", n1, "low"], ["p", "Pending", n1, null], ["pk", "只看過", n1, null], ["jm", "Judge 件處理時間", dd, "high"],
+    ["rids", "案件數", n1, "low"], ["per", "每件平均工作時間", dd, "high"], ["j", "Judge／QA 完成", n1, "low"], ["p", "Pending", n1, null], ["pk", "只看過", n1, null], ["jm", "完成件處理時間", dd, "high"],
   ];
   const med = Object.fromEntries(cols.map(([k]) => [k, median(stats.map((a) => a[k]).filter((v) => v != null && v > 0))]));
   const flag = (k, v, dir) => {
